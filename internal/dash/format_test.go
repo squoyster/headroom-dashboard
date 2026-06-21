@@ -1,6 +1,11 @@
 package dash
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/rivo/tview"
+)
 
 // ponytail: one tiny self-check for the non-trivial format logic. No table
 // fixtures — just the smallest thing that breaks if the math drifts.
@@ -50,4 +55,49 @@ func TestSparklineMonotonic(t *testing.T) {
 			t.Errorf("Sparkline not monotonic at %d: %q", i, s)
 		}
 	}
+}
+
+// ponytail: adjustInterval is the only non-trivial App mutation. Verify
+// direction (+ grows, - shrinks) and clamp bounds — these are exactly what
+// the +/- key fix got right. No tview.Application needed; footer alone is
+// enough to satisfy SetText. interval is an atomic.Int64 on the struct, so
+// we initialize it via Store rather than a struct literal.
+func TestAdjustIntervalDirectionAndClamp(t *testing.T) {
+	mk := func(start time.Duration) *App {
+		a := &App{footer: tview.NewTextView()}
+		a.setInterval(start)
+		return a
+	}
+
+	t.Run("positive delta grows interval", func(t *testing.T) {
+		a := mk(2 * time.Second)
+		a.adjustInterval(500 * time.Millisecond)
+		if got := a.loadInterval(); got != 2500*time.Millisecond {
+			t.Errorf("got %v, want 2500ms", got)
+		}
+	})
+
+	t.Run("negative delta shrinks interval", func(t *testing.T) {
+		a := mk(2 * time.Second)
+		a.adjustInterval(-500 * time.Millisecond)
+		if got := a.loadInterval(); got != 1500*time.Millisecond {
+			t.Errorf("got %v, want 1500ms", got)
+		}
+	})
+
+	t.Run("lower clamp at 500ms", func(t *testing.T) {
+		a := mk(600 * time.Millisecond)
+		a.adjustInterval(-time.Second)
+		if got := a.loadInterval(); got != 500*time.Millisecond {
+			t.Errorf("got %v, want 500ms", got)
+		}
+	})
+
+	t.Run("upper clamp at 30s", func(t *testing.T) {
+		a := mk(29 * time.Second)
+		a.adjustInterval(5 * time.Second)
+		if got := a.loadInterval(); got != 30*time.Second {
+			t.Errorf("got %v, want 30s", got)
+		}
+	})
 }

@@ -6,10 +6,12 @@ package dash
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/signal"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/squoyster/headroom-dashboard/internal/headroom"
@@ -28,9 +30,10 @@ const (
 // polling loop.
 type App struct {
 	endpoint string
-	interval time.Duration
+	interval atomic.Int64 // poll interval in nanoseconds
 	timeout  time.Duration
-	client   *headroom.Client
+	client   atomic.Pointer[headroom.Client]
+	refresh  chan struct{} // cap-1 signal: 'r' asks poll loop to fire now
 
 	app *tview.Application
 
@@ -51,11 +54,11 @@ type App struct {
 	pages         *tview.Pages
 	helpVisible   bool
 
-	// state
-	mu       sync.RWMutex
-	snap     headroom.Snapshot
-	lastPoll atomic.Int64 // unix nano of last successful poll
-	errCount atomic.Int64
+	// poll-owned state. The poll goroutine is the sole writer; the UI
+	// goroutine never reads these directly — it receives snapshot copies
+	// via the QueueUpdateDraw closure.
+	lastPoll      atomic.Int64 // unix nano of last successful poll
+	errCount      atomic.Int64
 	latencySeries []float64 // rolling latency samples for the sparkline
 	savedSeries   []float64 // rolling saved-tokens-per-sample
 }
@@ -71,12 +74,14 @@ func New(endpoint string, interval, timeout time.Duration) *App {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	return &App{
+	a := &App{
 		endpoint: endpoint,
-		interval: interval,
 		timeout:  timeout,
-		client:   headroom.New(endpoint, timeout),
+		refresh:  make(chan struct{}, 1),
 	}
+	a.interval.Store(int64(interval))
+	a.client.Store(headroom.New(endpoint, timeout))
+	return a
 }
 
 // Run starts the dashboard. It blocks until the user quits.
@@ -87,8 +92,30 @@ func (a *App) Run(ctx context.Context) error {
 
 	go a.poll(pollerCtx)
 
+	// Deadlock-immune exit. Typed Ctrl+C hits the KeyCtrlC case in
+	// captureInput below; external `kill -INT`/SIGTERM lands here. Both
+	// route through exit(), which tries graceful Stop() (screen.Fini()
+	// restores terminal raw mode even if the event loop is parked) and
+	// force-exits after a grace window. If a future bug wedges the UI
+	// goroutine, typed Ctrl+C can't help — only an external signal does —
+	// but at least the terminal is always restored.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		a.exit(130)
+	}()
+
 	a.app.SetInputCapture(a.captureInput)
 	return a.app.Run()
+}
+
+// exit attempts graceful Stop then force-exits after a grace window. Safe
+// from any goroutine; never returns.
+func (a *App) exit(code int) {
+	go a.app.Stop() // best-effort; Fini restores terminal raw mode
+	time.Sleep(300 * time.Millisecond)
+	os.Exit(code)
 }
 
 // build constructs the full widget tree once.
@@ -154,11 +181,15 @@ func (a *App) build() {
 
 	a.help = tview.NewModal().
 		SetText(helpText()).
+		SetBackgroundColor(tcell.ColorBlack).
 		AddButtons([]string{"Close"}).
 		SetDoneFunc(func(buttonIndex int, buttonLabel string) {
 			a.pages.HidePage(helpModalPage)
 			a.helpVisible = false
 		})
+	// Modal.SetBackgroundColor only sets the inner form+frame; the outer Box
+	// keeps Styles.ContrastBackgroundColor (bright blue). Match the app bg.
+	a.help.Box.SetBackgroundColor(tcell.ColorBlack)
 	a.pages.AddPage("help", a.help, true, false)
 
 	a.app.SetRoot(a.pages, true)
@@ -170,18 +201,38 @@ func (a *App) build() {
 const helpModalPage = "help"
 
 func helpText() string {
-	return `[::b]headroom-dashboard — keys[-::-]
-
- [green]q[-] / Ctrl+C   quit
- [green]r[-]             force refresh now
- [green]+[-] / [green]-[-]            increase / decrease poll interval
- [green]e[-]             edit endpoint (then Enter)
- [green]?[-] / [green]h[-]            toggle this help
- [green]Tab[-]           cycle focus between panels
- [green]↑↓[-] / [green]PgUp[-]        scroll focused panel
-
-Polls /stats, /health, /stats-history every interval.
-End cursor stays right-aligned in the recent table.`
+	rows := []struct{ key, desc string }{
+		{"q / Ctrl+C", "quit"},
+		{"r", "force refresh now"},
+		{"< / >", "decrease / increase interval"},
+		{"e", "edit endpoint (then Enter)"},
+		{"? / h", "toggle this help"},
+		{"Tab", "cycle focus between panels"},
+		{"↑↓ / PgUp", "scroll focused panel"},
+	}
+	// Modal centers each line independently. Pad both columns to fixed
+	// widths so every line is the same length — centering then shifts
+	// them all equally, preserving column alignment. Equivalent to
+	// left-align within the centered block.
+	keyW, descW := 0, 0
+	for _, r := range rows {
+		if kw := len([]rune(r.key)); kw > keyW {
+			keyW = kw
+		}
+		if dw := len([]rune(r.desc)); dw > descW {
+			descW = dw
+		}
+	}
+	var b strings.Builder
+	b.WriteString("[::b]headroom-dashboard — keys[-::-]\n\n")
+	for _, r := range rows {
+		kw := len([]rune(r.key))
+		dw := len([]rune(r.desc))
+		fmt.Fprintf(&b, " [green]%s%s[-]  %s%s\n",
+			r.key, strings.Repeat(" ", keyW-kw),
+			r.desc, strings.Repeat(" ", descW-dw))
+	}
+	return b.String()
 }
 
 // renderInitial paints placeholder content before the first poll completes.
@@ -191,7 +242,7 @@ func (a *App) renderInitial() {
 }
 
 func (a *App) footerText() string {
-	interval := a.interval
+	interval := a.loadInterval()
 	last := time.Unix(0, a.lastPoll.Load())
 	lastStr := "—"
 	if !last.IsZero() {
@@ -204,7 +255,7 @@ func (a *App) footerText() string {
 	}
 	return fmt.Sprintf(" [gray]%s[-]  interval [cyan]%s[-]  last [gray]%s[-]%s  [gray]%s[-]",
 		a.endpoint, interval, lastStr, errStr,
-		"[green]q[-]uit  [green]r[-]efresh  [green]+/-[-] interval  [green]e[-] endpoint  [green]?[-]help")
+		"[green]q[-]uit  [green]r[-]efresh  [green]</>[-] interval  [green]e[-] endpoint  [green]?[-]help")
 }
 
 // captureInput handles global keys. Returns the event if it should propagate.
@@ -220,7 +271,7 @@ func (a *App) captureInput(event *tcell.EventKey) *tcell.EventKey {
 	}
 	switch event.Key() {
 	case tcell.KeyCtrlC:
-		a.app.Stop()
+		a.exit(130)
 		return nil
 	}
 	switch event.Rune() {
@@ -228,13 +279,18 @@ func (a *App) captureInput(event *tcell.EventKey) *tcell.EventKey {
 		a.app.Stop()
 		return nil
 	case 'r':
-		go a.pollOnce(context.Background())
+		// Non-blocking signal to the poll loop. Drops if a refresh is
+		// already pending — the cap-1 channel coalesces multiple presses.
+		select {
+		case a.refresh <- struct{}{}:
+		default:
+		}
 		return nil
-	case '+', '=':
-		a.adjustInterval(-time.Second/2)
-		return nil
-	case '-':
+	case '.', '>':
 		a.adjustInterval(time.Second / 2)
+		return nil
+	case ',', '<':
+		a.adjustInterval(-time.Second / 2)
 		return nil
 	case '?', 'h':
 		a.pages.ShowPage(helpModalPage)
@@ -248,15 +304,16 @@ func (a *App) captureInput(event *tcell.EventKey) *tcell.EventKey {
 }
 
 func (a *App) adjustInterval(delta time.Duration) {
-	next := a.interval + delta
+	next := a.loadInterval() + delta
 	if next < 500*time.Millisecond {
 		next = 500 * time.Millisecond
 	}
 	if next > 30*time.Second {
 		next = 30 * time.Second
 	}
-	a.interval = next
-	a.app.QueueUpdateDraw(func() { a.footer.SetText(a.footerText()) })
+	a.setInterval(next)
+	// captureInput runs on the UI goroutine; QueueUpdateDraw would deadlock it.
+	a.footer.SetText(a.footerText())
 }
 
 func (a *App) promptEndpoint() {
@@ -280,7 +337,7 @@ func (a *App) promptEndpoint() {
 			v := strings.TrimSpace(input.GetText())
 			if v != "" {
 				a.endpoint = v
-				a.client = headroom.New(v, a.timeout)
+				a.client.Store(headroom.New(v, a.timeout))
 			}
 			fallthrough
 		case tcell.KeyEsc:
@@ -295,41 +352,44 @@ func (a *App) poll(ctx context.Context) {
 	// immediate first poll
 	a.pollOnce(ctx)
 	for {
-		// honour live interval changes by sleeping the current interval.
+		// Honour live interval changes by sleeping the current interval.
+		// 'r' key signals refresh for an immediate tick.
 		interval := a.loadInterval()
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.refresh:
+			// drain any pending signals, then fall through to pollOnce.
 		case <-time.After(interval):
 		}
 		a.pollOnce(ctx)
 	}
 }
 
-// loadInterval reads the current interval under the convention that interval
-// is only mutated from the UI goroutine; we read the atomic via a small lock
-// to stay correct.
+// loadInterval returns the current poll interval. Lock-free: interval is an
+// atomic written only from the UI goroutine and read here from the poll loop.
 func (a *App) loadInterval() time.Duration {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.interval
+	return time.Duration(a.interval.Load())
 }
 
-// pollOnce fetches a snapshot and queues a redraw.
+// setInterval stores the poll interval atomically.
+func (a *App) setInterval(d time.Duration) { a.interval.Store(int64(d)) }
+
+// pollOnce fetches a snapshot and queues a redraw. The poll goroutine is the
+// sole writer to the rolling series; render receives immutable copies via the
+// QueueUpdateDraw closure, so no lock is needed anywhere on the UI path.
 func (a *App) pollOnce(ctx context.Context) {
 	start := time.Now()
-	snap := a.client.Fetch(ctx)
+	snap := a.client.Load().Fetch(ctx)
 	elapsed := time.Since(start)
 
-	a.mu.Lock()
-	a.snap = snap
 	if snap.Stats != nil {
 		a.lastPoll.Store(time.Now().UnixNano())
 		a.errCount.Store(0)
 	} else if snap.Err != nil {
 		a.errCount.Add(1)
 	}
-	// Update rolling series.
+	// Update rolling series (poll goroutine is sole writer).
 	if snap.Stats != nil {
 		lv := snap.Stats.Latency.AverageMS
 		if lv == 0 && snap.Stats.Latency.TotalRequests == 0 {
@@ -340,10 +400,12 @@ func (a *App) pollOnce(ctx context.Context) {
 		savedDelta := float64(snap.Stats.Tokens.Saved)
 		a.savedSeries = appendRolling(a.savedSeries, savedDelta, 80)
 	}
-	a.mu.Unlock()
+	// Snapshot the series by value so the UI closure is lock-free.
+	latencySnap := append([]float64(nil), a.latencySeries...)
+	savedSnap := append([]float64(nil), a.savedSeries...)
 
 	a.app.QueueUpdateDraw(func() {
-		a.render()
+		a.render(snap, latencySnap, savedSnap)
 	})
 }
 
@@ -355,17 +417,15 @@ func appendRolling(s []float64, v float64, cap int) []float64 {
 	return s
 }
 
-// render repaints every panel from the latest snapshot.
-func (a *App) render() {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	snap := a.snap
+// render repaints every panel from an immutable snapshot. Runs on the UI
+// goroutine via QueueUpdateDraw; no locks — all data is passed by value.
+func (a *App) render(snap headroom.Snapshot, latency, saved []float64) {
 	a.renderHeader(snap)
 	a.renderSavings(snap)
 	a.renderCost(snap)
-	a.renderTokenFlow(snap)
+	a.renderTokenFlow(snap, saved)
 	a.renderRequests(snap)
-	a.renderLatency(snap)
+	a.renderLatency(snap, latency)
 	a.renderCompression(snap)
 	a.renderPrefix(snap)
 	a.renderHealth(snap)
@@ -554,7 +614,7 @@ func (a *App) renderCost(snap headroom.Snapshot) {
 	a.cost.SetText(b.String())
 }
 
-func (a *App) renderTokenFlow(snap headroom.Snapshot) {
+func (a *App) renderTokenFlow(snap headroom.Snapshot, saved []float64) {
 	s := snap.Stats
 	width := innerWidth(a.tokenflow, 14)
 	var b strings.Builder
@@ -590,8 +650,8 @@ func (a *App) renderTokenFlow(snap headroom.Snapshot) {
 	b.WriteString("\n")
 	// Save rate sparkline from rolling samples.
 	fmt.Fprintf(&b, " [gray]saved / tick[-]\n ")
-	if len(a.savedSeries) > 1 {
-		b.WriteString("[green]" + Sparkline(a.savedSeries, width) + "[-]")
+	if len(saved) > 1 {
+		b.WriteString("[green]" + Sparkline(saved, width) + "[-]")
 	} else {
 		b.WriteString(strings.Repeat(" ", width))
 	}
@@ -650,7 +710,7 @@ func (a *App) renderRequests(snap headroom.Snapshot) {
 	a.requests.SetText(b.String())
 }
 
-func (a *App) renderLatency(snap headroom.Snapshot) {
+func (a *App) renderLatency(snap headroom.Snapshot, latency []float64) {
 	s := snap.Stats
 	width := innerWidth(a.latency, 14)
 	var b strings.Builder
@@ -670,8 +730,8 @@ func (a *App) renderLatency(snap headroom.Snapshot) {
 	b.WriteString("\n")
 	// proxy round-trip latency sparkline.
 	fmt.Fprintf(&b, " [gray]latency / tick[-]\n ")
-	if len(a.latencySeries) > 1 {
-		b.WriteString("[cyan]" + Sparkline(a.latencySeries, width) + "[-]")
+	if len(latency) > 1 {
+		b.WriteString("[cyan]" + Sparkline(latency, width) + "[-]")
 	} else {
 		b.WriteString(strings.Repeat(" ", width))
 	}
