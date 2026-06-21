@@ -64,7 +64,7 @@ go build -ldflags "-X main.appVersion=$(git describe --tags 2>/dev/null || echo 
 ## Install
 
 ```sh
-go install github.com/alex/headroom-dashboard@latest
+go install github.com/squoyster/headroom-dashboard@latest
 ```
 
 Or copy the built binary onto your `PATH`:

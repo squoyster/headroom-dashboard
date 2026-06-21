@@ -2,7 +2,7 @@
 
 Purpose: compact, agent-readable policy. Formal rules are authoritative. Prose is advisory.
 
-Project: `headroom-dashboard` — Go TUI (`tview`/`tcell`) polling Headroom proxy control endpoints. Single binary, module `github.com/alex/headroom-dashboard`. Gates + child index in the sections below.
+Project: `headroom-dashboard` — Go TUI (`tview`/`tcell`) polling Headroom proxy control endpoints. Single binary, module `github.com/squoyster/headroom-dashboard`. Gates + child index in the sections below.
 
 ## Notation
 
@@ -98,7 +98,7 @@ R105 edit(opencode.json) -> M user_restart(opencode_required).
 
 `headroom-dashboard` — dense terminal dashboard (asitop/htop-style) for the Headroom proxy. Go, `tview`/`tcell`. Polls `/stats`, `/health`, `/stats-history` concurrently each tick; degrades gracefully on per-endpoint error (errors collected into `Snapshot.Err`, header turns red).
 
-- Module: `github.com/alex/headroom-dashboard`
+- Module: `github.com/squoyster/headroom-dashboard`
 - Entry point: root `main.go` → `headroom-dashboard` binary
 - Default endpoint: `http://127.0.0.1:8787` (flag `-endpoint`)
 - Flags: `-endpoint` `-interval` `-timeout` `-version`

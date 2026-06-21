@@ -1,4 +1,4 @@
-module github.com/alex/headroom-dashboard
+module github.com/squoyster/headroom-dashboard
 
 go 1.26.4
 

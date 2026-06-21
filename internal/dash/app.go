@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/alex/headroom-dashboard/internal/headroom"
+	"github.com/squoyster/headroom-dashboard/internal/headroom"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )

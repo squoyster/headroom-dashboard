@@ -1,2 +1,5 @@
 /headroom-dashboard
+*.test
+*.out
+*.prof
 .DS_Store

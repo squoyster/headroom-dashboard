@@ -1,5 +1,5 @@
 // Command headroom-dashboard is a dense, colourful terminal dashboard for the
-// Headroom proxy (https://github.com/...). It polls the proxy's control
+// Headroom proxy (https://github.com/squoyster/headroom-dashboard). It polls the proxy's control
 // endpoints and renders live savings, cost, request, latency, compression,
 // prefix-cache and health panels.
 package main
@@ -13,7 +13,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/alex/headroom-dashboard/internal/dash"
+	"github.com/squoyster/headroom-dashboard/internal/dash"
 )
 
 func main() {
