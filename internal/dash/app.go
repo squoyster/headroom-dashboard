@@ -111,10 +111,20 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 // exit attempts graceful Stop then force-exits after a grace window. Safe
-// from any goroutine; never returns.
+// from any goroutine; never returns. Waits for screen.Fini() to restore the
+// terminal before os.Exit, since Go has no atexit and os.Exit skips defers.
 func (a *App) exit(code int) {
-	go a.app.Stop() // best-effort; Fini restores terminal raw mode
-	time.Sleep(300 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// ponytail: ignore panic if screen already finalised
+		defer func() { recover() }()
+		a.app.Stop()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 	os.Exit(code)
 }
 
