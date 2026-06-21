@@ -158,4 +158,4 @@ low or error. Health checks render as `●`/`○` markers.
 
 ## Licence
 
-MIT.
+Apache License 2.0. See [LICENSE](LICENSE).
