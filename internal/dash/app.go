@@ -732,9 +732,9 @@ func (a *App) renderPrefix(snap headroom.Snapshot) {
 	}
 	p := s.Prefix.Totals
 	b.WriteString("\n")
-	hitCol := ColorForPct(p.RequestHitRate * 100)
+	hitCol := ColorForPct(p.RequestHitRate)
 	fmt.Fprintf(&b, " [gray]hit-rate[-] %s [%s::b]%s[-::-]\n",
-		colorBar(hitCol, BarShaded(p.RequestHitRate*100, width-20)), hitCol, HumanPct(p.RequestHitRate*100))
+		colorBar(hitCol, BarShaded(p.RequestHitRate, width-20)), hitCol, HumanPct(p.RequestHitRate))
 	if p.Requests > 0 {
 		fmt.Fprintf(&b, " [gray]hits[-] %s / %s reqs\n", HumanTokens(p.HitRequests), HumanTokens(p.Requests))
 	} else {
