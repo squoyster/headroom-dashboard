@@ -161,6 +161,8 @@ func (a *App) build() {
 		})
 	a.pages.AddPage("help", a.help, true, false)
 
+	a.app.SetRoot(a.pages, true)
+
 	// initial render before first poll so the screen isn't blank.
 	a.renderInitial()
 }
