@@ -18,8 +18,10 @@ single tview TUI — in the spirit of `asitop`, `htop`, and `gtop`.
 │ rtk     ███ 180k            │ compression $9.66           │
 │ lean-ctx █ 45k              │ cache       $2.00           │
 └─────────────────────────────┴─────────────────────────────┘
- q quit  r refresh  +/- interval  e endpoint  ?help
+ q quit  r refresh  </> interval  e endpoint  ?help
 ```
+
+![headroom-dashboard](dashboard.png)
 
 ## Why
 
@@ -97,7 +99,7 @@ headroom-dashboard -version                     # print version and exit
 | ------------ | ---------------------------------------- |
 | `q`, `Ctrl+C`| Quit                                     |
 | `r`          | Force an immediate refresh               |
-| `+` / `-`    | Increase / decrease poll interval        |
+| `<` / `>`    | Decrease / increase poll interval        |
 | `e`          | Edit endpoint (Enter applies, Esc cancels) |
 | `?`, `h`     | Toggle the help overlay                  |
 | `Tab`        | Cycle focus between panels               |
